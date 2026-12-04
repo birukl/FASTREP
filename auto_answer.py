@@ -337,4 +337,41 @@ def set_high_priority():
         return
     try:
         import ctypes
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCur
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00000080)
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)   # do not let the PC sleep while waiting
+    except Exception:
+        pass
+
+
+async def main():
+    print("v6 (always active)")
+    set_high_priority()
+    await client.start()
+    global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
+    CHANNEL_INPUT = await client.get_input_entity(CHANNEL)
+    entity = await client.get_entity(CHANNEL_INPUT)
+    CHANNEL_ID = entity.id
+
+    # discussion group of the channel -> listen to it for instant comment-thread ids
+    try:
+        full = await client(GetFullChannelRequest(CHANNEL_INPUT))
+        gid = full.full_chat.linked_chat_id
+        if gid:
+            group = next(c for c in full.chats if c.id == gid)
+            GROUP_INPUT = utils.get_input_peer(group)
+            client.add_event_handler(group_handler, events.NewMessage(chats=GROUP_INPUT))
+            print(f"Listening to discussion group: {getattr(group, 'title', gid)}")
+    except Exception as e:
+        print(f"Group listener off (using request lookup only): {e}")
+
+    await warm_up()
+    asyncio.create_task(keep_warm())
+
+    name = getattr(entity, "title", None) or CHANNEL
+    username = f" (@{entity.username})" if getattr(entity, "username", None) else ""
+    print(f"Watching channel: {name}{username} ... (Ctrl+C to stop)")
+    await client.run_until_disconnected()
+
+
+if __name__ == "__main__":
+    client.loop.run_until_complete(main())
