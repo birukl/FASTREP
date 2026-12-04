@@ -47,7 +47,7 @@ UPSCALE = 1
 # download, but TEST that OCR still reads every question correctly before using it.
 DOWNLOAD_THUMB = None
 
-ONE_SHOT = True                    # answer ONE question, then stop the program
+ONE_SHOT = False                    # answer ONE question, then stop the program
 READY_WORDS = ["ready"]            # a text message containing one of these = "get ready" -> warm up again
 WARM_EVERY = 300                   # seconds: keep connections hot while waiting for the question
 
