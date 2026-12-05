@@ -480,10 +480,23 @@ def set_high_priority():
         pass
 
 
+async def print_account():
+    """Runs ONCE at startup: prints which Telegram account this copy is using.
+    Not part of the answer path; gives up after 5s so it can never hold up the startup."""
+    try:
+        me = await asyncio.wait_for(client.get_me(), timeout=5)
+        name = utils.get_display_name(me) or "(no name)"
+        username = f" (@{me.username})" if me.username else ""
+        print(f"[{INSTANCE}] ACCOUNT: {name}{username} | id {me.id}")
+    except Exception as e:
+        print(f"[{INSTANCE}] ACCOUNT: could not read the name ({type(e).__name__}: {e})")
+
+
 async def main():
     print(f"v10 (always active + location report + 2-copy safe) | instance {INSTANCE}")
     set_high_priority()
     await client.start()
+    await print_account()
     global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
     CHANNEL_INPUT = await client.get_input_entity(CHANNEL)
     entity = await client.get_entity(CHANNEL_INPUT)
