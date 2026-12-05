@@ -4,6 +4,7 @@ import os
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
 import asyncio
+import hashlib
 import io
 import json
 import re
@@ -37,6 +38,7 @@ logging.basicConfig(level=logging.WARNING)
 API_ID = int(os.environ.get("API_ID", 12345))   # from my.telegram.org
 API_HASH = os.environ.get("API_HASH", "your_api_hash")
 CHANNEL = os.environ.get("CHANNEL", "channel_username")   # channel to watch (without @)
+INSTANCE = os.environ.get("INSTANCE", "A")   # label for this copy (A, B ...) when running 2 copies; only used in logs
 
 DATA_FILE = "data.json"            # symbols with high/low
 ALIASES_FILE = "aliases.json"      # {"gold": "XAUUSD", "us tech 100": "NAS100", ...}
@@ -240,10 +242,19 @@ def reply_kwargs(reply_id):
     return {"reply_to_msg_id": reply_id}
 
 
-async def send_fast(peer, text, reply_id, give_up=10.0):
-    """Direct SendMessage with a FIXED random_id. If a try is slow (Telethon sleeps 2s on server
-    errors) it is cancelled and re-sent at once; Telegram ignores duplicates of the same random_id."""
-    random_id = int.from_bytes(os.urandom(8), "big", signed=True)
+def make_random_id(channel_id, post_id):
+    """Same post -> same random_id on EVERY copy of this script (any machine, any session of the
+    same account). Telegram treats a second message with the same random_id as a duplicate and
+    ignores it, so when 2 copies race, only the first comment is posted."""
+    h = hashlib.sha256(f"{channel_id}:{post_id}".encode()).digest()
+    return int.from_bytes(h[:8], "big", signed=True)
+
+
+async def send_fast(peer, text, reply_id, post_id, give_up=10.0):
+    """Direct SendMessage with a FIXED random_id (derived from the post id). If a try is slow
+    (Telethon sleeps 2s on server errors) it is cancelled and re-sent at once; Telegram ignores
+    duplicates of the same random_id."""
+    random_id = make_random_id(CHANNEL_ID, post_id)
     req = SendMessageRequest(peer=peer, message=text, random_id=random_id,
                              no_webpage=True, **reply_kwargs(reply_id))
     start = time.perf_counter()
@@ -304,7 +315,7 @@ async def handler(event):
         sent = None
         if target:
             peer, reply_id = target
-            sent = await send_fast(peer, answer, reply_id)
+            sent = await send_fast(peer, answer, reply_id, msg.id)
         if sent is None:   # fallback: the slow built-in way
             await client.send_message(CHANNEL, answer, comment_to=msg)
         t4 = time.perf_counter()
@@ -312,8 +323,8 @@ async def handler(event):
         if ONE_SHOT:
             done = True
             asyncio.create_task(stop_soon())
-        print(f"[LAG] update arrived {lag:.2f}s after the post was made")
-        print(f"{symbol} | download {t1-t0:.2f}s | OCR {t2-t1:.2f}s | wait-thread {t3-t2:.2f}s | send {t4-t3:.2f}s | total {t4-t0:.2f}s")
+        print(f"[{INSTANCE}] [LAG] update arrived {lag:.2f}s after the post was made")
+        print(f"[{INSTANCE}] {symbol} | download {t1-t0:.2f}s | OCR {t2-t1:.2f}s | wait-thread {t3-t2:.2f}s | send {t4-t3:.2f}s | total {t4-t0:.2f}s")
     except Exception as e:   # an error on one post never blocks the next posts
         print(f"[error] post {msg.id}: {type(e).__name__}: {e}")
     finally:
@@ -408,7 +419,7 @@ def set_high_priority():
 
 
 async def main():
-    print("v7 (always active + location report)")
+    print(f"v8 (always active + location report + 2-copy safe) | instance {INSTANCE}")
     set_high_priority()
     await client.start()
     global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
