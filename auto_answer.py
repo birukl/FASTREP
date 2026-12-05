@@ -56,6 +56,8 @@ DUPLICATE = object()   # send_fast result: "someone already sent this exact comm
 API_ID = int(os.environ.get("API_ID", 12345))   # from my.telegram.org
 API_HASH = os.environ.get("API_HASH", "your_api_hash")
 CHANNEL = os.environ.get("CHANNEL", "channel_username")   # channel to watch (without @)
+DEDUPE_ID = os.environ.get("DEDUPE_ID", "1") == "1"   # 1 = same comment id on every copy (needed for 2 copies)
+                                                       # 0 = old behaviour (random id) -> use when running ONE copy
 INSTANCE = os.environ.get("INSTANCE", "A")   # label for this copy (A, B ...) when running 2 copies; only used in logs
 
 DATA_FILE = "data.json"            # symbols with high/low
@@ -264,16 +266,18 @@ def make_random_id(channel_id, post_id):
     """Same post -> same random_id on EVERY copy of this script (any machine, any session of the
     same account). Telegram treats a second message with the same random_id as a duplicate and
     ignores it, so when 2 copies race, only the first comment is posted."""
+    if not DEDUPE_ID:
+        return int.from_bytes(os.urandom(8), "big", signed=True)
     h = hashlib.sha256(f"{channel_id}:{post_id}".encode()).digest()
     return int.from_bytes(h[:8], "big", signed=True)
 
 
-async def send_fast(peer, text, reply_id, post_id, give_up=10.0):
+async def send_fast(peer, text, reply_id, post_id, give_up=10.0, fresh_id=False):
     """Direct SendMessage with a FIXED random_id (derived from the post id). If a try is slow
     (Telethon sleeps 2s on server errors) it is cancelled and re-sent at once.
     Returns: the sent result, DUPLICATE (this comment already exists, sent by the other copy or by
     an earlier try), or None (could not send)."""
-    random_id = make_random_id(CHANNEL_ID, post_id)
+    random_id = int.from_bytes(os.urandom(8), "big", signed=True) if fresh_id else make_random_id(CHANNEL_ID, post_id)
     req = SendMessageRequest(peer=peer, message=text, random_id=random_id,
                              no_webpage=True, **reply_kwargs(reply_id))
     dup = asyncio.Event()
@@ -295,6 +299,19 @@ async def send_fast(peer, text, reply_id, post_id, give_up=10.0):
         dup_task.cancel()
         if dup in DuplicateWatch.waiters:
             DuplicateWatch.waiters.remove(dup)
+
+
+async def comment_exists(peer, reply_id):
+    """True/False: is there a comment of MY account in this thread? None = could not check.
+    Only used after a 'duplicate' answer, so it never slows the first copy."""
+    try:
+        async for m in client.iter_messages(peer, reply_to=reply_id, limit=60):
+            if m.out:
+                return True
+        return False
+    except Exception as e:
+        print(f"[{INSTANCE}] could not verify duplicate: {type(e).__name__}: {e}")
+        return None
 
 
 @client.on(events.NewMessage(chats=CHANNEL))
@@ -347,16 +364,28 @@ async def handler(event):
         if target:
             peer, reply_id = target
             sent = await send_fast(peer, answer, reply_id, msg.id)
+        how = "sent"
         if sent is DUPLICATE:
-            print(f"[{INSTANCE}] comment already sent by the other copy -> skipped (no double comment)")
-        elif sent is None:   # fallback: the slow built-in way
+            exists = await comment_exists(peer, reply_id)
+            if exists is False:
+                await asyncio.sleep(0.3)
+                exists = await comment_exists(peer, reply_id)
+            if exists is False:   # Telegram said duplicate but I see no comment of mine: send again, new id
+                print(f"[{INSTANCE}] duplicate reported but NO comment of mine found -> sending again")
+                sent = await send_fast(peer, answer, reply_id, msg.id, fresh_id=True)
+                how = "re-sent after unverified duplicate"
+            else:
+                how = "duplicate -> other copy already commented (verified)" if exists else "duplicate -> skipped"
+        if sent is None:   # fallback: the slow built-in way
             await client.send_message(CHANNEL, answer, comment_to=msg)
+            how = "sent by slow fallback"
         t4 = time.perf_counter()
 
         if ONE_SHOT:
             done = True
             asyncio.create_task(stop_soon())
         print(f"[{INSTANCE}] [LAG] update arrived {lag:.2f}s after the post was made")
+        print(f"[{INSTANCE}] RESULT: {how} | answer: {answer!r}")
         print(f"[{INSTANCE}] {symbol} | download {t1-t0:.2f}s | OCR {t2-t1:.2f}s | wait-thread {t3-t2:.2f}s | send {t4-t3:.2f}s | total {t4-t0:.2f}s")
     except Exception as e:   # an error on one post never blocks the next posts
         print(f"[error] post {msg.id}: {type(e).__name__}: {e}")
@@ -452,7 +481,7 @@ def set_high_priority():
 
 
 async def main():
-    print(f"v9 (always active + location report + 2-copy safe) | instance {INSTANCE}")
+    print(f"v10 (always active + location report + 2-copy safe) | instance {INSTANCE}")
     set_high_priority()
     await client.start()
     global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
