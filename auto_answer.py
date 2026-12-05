@@ -32,7 +32,9 @@ from telethon.tl.functions.help import GetNearestDcRequest
 from telethon.tl.functions.messages import GetDiscussionMessageRequest, SendMessageRequest
 from telethon.sessions import StringSession
 
-logging.basicConfig(level=logging.WARNING)
+logging.basicConfig(level=logging.WARNING, format="%(asctime)s.%(msecs)03d %(name)s: %(message)s",
+                    datefmt="%H:%M:%S")
+logging.getLogger("telethon.client.users").setLevel(logging.INFO)   # shows flood waits
 
 
 class DuplicateWatch(logging.Filter):
@@ -294,6 +296,7 @@ async def send_fast(peer, text, reply_id, post_id, give_up=10.0, fresh_id=False)
             task.cancel()
             if dup_task in finished:
                 return DUPLICATE
+            print(f"[{INSTANCE}] send timeout at {time.perf_counter() - start:.2f}s -> retry")
         return None
     finally:
         dup_task.cancel()
@@ -312,6 +315,16 @@ async def comment_exists(peer, reply_id):
     except Exception as e:
         print(f"[{INSTANCE}] could not verify duplicate: {type(e).__name__}: {e}")
         return None
+
+
+def sent_id(result):
+    """The message id inside Telegram's reply to our send (None if there is none). Logs only."""
+    if hasattr(result, "id"):
+        return result.id
+    for u in getattr(result, "updates", []):
+        if isinstance(u, types.UpdateMessageID):
+            return u.id
+    return None
 
 
 @client.on(events.NewMessage(chats=CHANNEL))
@@ -379,6 +392,8 @@ async def handler(event):
         if sent is None:   # fallback: the slow built-in way
             await client.send_message(CHANNEL, answer, comment_to=msg)
             how = "sent by slow fallback"
+        if how == "sent":
+            how = f"sent | msg id {sent_id(sent)} | at {time.strftime('%H:%M:%S')}"
         t4 = time.perf_counter()
 
         if ONE_SHOT:
