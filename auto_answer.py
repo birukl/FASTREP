@@ -34,6 +34,24 @@ from telethon.sessions import StringSession
 
 logging.basicConfig(level=logging.WARNING)
 
+
+class DuplicateWatch(logging.Filter):
+    """Telethon hides RANDOM_ID_DUPLICATE inside its own retry loop (it only logs a warning and
+    sleeps 2s). We catch that warning to learn instantly that this comment was ALREADY sent
+    (by the other copy of the script, or by an earlier try of this one)."""
+    waiters = []   # asyncio.Event objects of sends that are waiting right now
+
+    def filter(self, record):
+        if "RandomIdDuplicate" in record.getMessage():
+            for ev in list(DuplicateWatch.waiters):
+                ev.set()
+            return False   # hide the noisy warning
+        return True
+
+
+logging.getLogger("telethon.client.users").addFilter(DuplicateWatch())
+DUPLICATE = object()   # send_fast result: "someone already sent this exact comment"
+
 # ---------- SETTINGS ----------
 API_ID = int(os.environ.get("API_ID", 12345))   # from my.telegram.org
 API_HASH = os.environ.get("API_HASH", "your_api_hash")
@@ -252,18 +270,31 @@ def make_random_id(channel_id, post_id):
 
 async def send_fast(peer, text, reply_id, post_id, give_up=10.0):
     """Direct SendMessage with a FIXED random_id (derived from the post id). If a try is slow
-    (Telethon sleeps 2s on server errors) it is cancelled and re-sent at once; Telegram ignores
-    duplicates of the same random_id."""
+    (Telethon sleeps 2s on server errors) it is cancelled and re-sent at once.
+    Returns: the sent result, DUPLICATE (this comment already exists, sent by the other copy or by
+    an earlier try), or None (could not send)."""
     random_id = make_random_id(CHANNEL_ID, post_id)
     req = SendMessageRequest(peer=peer, message=text, random_id=random_id,
                              no_webpage=True, **reply_kwargs(reply_id))
+    dup = asyncio.Event()
+    DuplicateWatch.waiters.append(dup)
+    dup_task = asyncio.ensure_future(dup.wait())
     start = time.perf_counter()
-    while time.perf_counter() - start < give_up:
-        try:
-            return await asyncio.wait_for(client(req), timeout=SEND_TIMEOUT)
-        except asyncio.TimeoutError:
-            continue
-    return None
+    try:
+        while time.perf_counter() - start < give_up:
+            task = asyncio.ensure_future(client(req))
+            finished, _ = await asyncio.wait({task, dup_task}, timeout=SEND_TIMEOUT,
+                                             return_when=asyncio.FIRST_COMPLETED)
+            if task in finished:
+                return task.result()
+            task.cancel()
+            if dup_task in finished:
+                return DUPLICATE
+        return None
+    finally:
+        dup_task.cancel()
+        if dup in DuplicateWatch.waiters:
+            DuplicateWatch.waiters.remove(dup)
 
 
 @client.on(events.NewMessage(chats=CHANNEL))
@@ -316,7 +347,9 @@ async def handler(event):
         if target:
             peer, reply_id = target
             sent = await send_fast(peer, answer, reply_id, msg.id)
-        if sent is None:   # fallback: the slow built-in way
+        if sent is DUPLICATE:
+            print(f"[{INSTANCE}] comment already sent by the other copy -> skipped (no double comment)")
+        elif sent is None:   # fallback: the slow built-in way
             await client.send_message(CHANNEL, answer, comment_to=msg)
         t4 = time.perf_counter()
 
@@ -419,7 +452,7 @@ def set_high_priority():
 
 
 async def main():
-    print(f"v8 (always active + location report + 2-copy safe) | instance {INSTANCE}")
+    print(f"v9 (always active + location report + 2-copy safe) | instance {INSTANCE}")
     set_high_priority()
     await client.start()
     global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
