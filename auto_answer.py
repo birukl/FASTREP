@@ -60,7 +60,7 @@ API_HASH = os.environ.get("API_HASH", "your_api_hash")
 CHANNEL = os.environ.get("CHANNEL", "channel_username")   # channel to watch (without @)
 DEDUPE_ID = os.environ.get("DEDUPE_ID", "1") == "1"   # 1 = same comment id on every copy (needed for 2 copies)
                                                        # 0 = old behaviour (random id) -> use when running ONE copy
-INSTANCE = os.environ.get("INSTANCE", "A")   # label for this copy (A, B ...) when running 2 copies; only used in logs
+INSTANCE = os.environ.get("INSTANCE", "B")   # label for this copy (A, B ...) when running 2 copies; only used in logs
 
 DATA_FILE = "data.json"            # symbols with high/low
 ALIASES_FILE = "aliases.json"      # {"gold": "XAUUSD", "us tech 100": "NAS100", ...}
