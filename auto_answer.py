@@ -60,7 +60,7 @@ API_HASH = os.environ.get("API_HASH", "your_api_hash")
 CHANNEL = os.environ.get("CHANNEL", "channel_username")   # channel to watch (without @)
 DEDUPE_ID = os.environ.get("DEDUPE_ID", "1") == "1"   # 1 = same comment id on every copy (needed for 2 copies)
                                                        # 0 = old behaviour (random id) -> use when running ONE copy
-INSTANCE = os.environ.get("INSTANCE", "B")   # label for this copy (A, B ...) when running 2 copies; only used in logs
+INSTANCE = os.environ.get("INSTANCE", "A")   # label for this copy (A, B ...) when running 2 copies; only used in logs
 
 DATA_FILE = "data.json"            # symbols with high/low
 ALIASES_FILE = "aliases.json"      # {"gold": "XAUUSD", "us tech 100": "NAS100", ...}
@@ -214,6 +214,10 @@ async def group_handler(event):
         return
     if getattr(fwd.from_id, "channel_id", None) != CHANNEL_ID:
         return
+    made = (m.date - fwd.date).total_seconds()     # when Telegram created the group copy
+    got = time.time() - fwd.date.timestamp()       # when that copy reached this script
+    print(f"[{INSTANCE}] [GROUP] copy of post {fwd.channel_post}: created {made:.0f}s after the post, "
+          f"arrived {got:.2f}s after the post")
     fut = thread_future(fwd.channel_post)
     if not fut.done():
         fut.set_result((GROUP_INPUT, m.id))
@@ -371,6 +375,9 @@ async def handler(event):
 
         answer = build_answer(symbol, text)
         target = await first_target(rpc_task, fut)
+        found_by = "group update" if fut.done() and not fut.cancelled() else "request"
+        if target:
+            print(f"[{INSTANCE}] comment thread found by: {found_by}")
         thread_waiters.pop(msg.id, None)
         t3 = time.perf_counter()
         sent = None
@@ -526,7 +533,8 @@ async def main():
             group = next(c for c in full.chats if c.id == gid)
             GROUP_INPUT = utils.get_input_peer(group)
             client.add_event_handler(group_handler, events.NewMessage(chats=GROUP_INPUT))
-            print(f"Listening to discussion group: {getattr(group, 'title', gid)}")
+            member = "NO -> join it, otherwise no group updates arrive" if getattr(group, "left", False) else "yes"
+            print(f"Listening to discussion group: {getattr(group, 'title', gid)} | member: {member}")
     except Exception as e:
         print(f"Group listener off (using request lookup only): {e}")
 
