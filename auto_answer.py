@@ -75,6 +75,8 @@ DUPLICATE = object()   # send_fast result: "someone already sent this exact comm
 API_ID = int(os.environ.get("API_ID", 12345))   # from my.telegram.org
 API_HASH = os.environ.get("API_HASH", "your_api_hash")
 CHANNEL = os.environ.get("CHANNEL", "channel_username")   # channel to watch (without @)
+if str(CHANNEL).lstrip("-").isdigit():                     # numeric channel id -> int (Telethon needs an int)
+    CHANNEL = int(CHANNEL)
 DEDUPE_ID = os.environ.get("DEDUPE_ID", "1") == "1"   # 1 = same comment id on every copy (needed for 2 copies)
                                                        # 0 = old behaviour (random id) -> use when running ONE copy
 INSTANCE = os.environ.get("INSTANCE", "B")   # label for this copy (A, B ...) when running 2 copies; only used in logs
@@ -252,6 +254,8 @@ async def group_handler(event):
         return
     if getattr(fwd.from_id, "channel_id", None) != CHANNEL_ID:
         return
+    print(f"[{INSTANCE}] [GROUP] thread copy of post {fwd.channel_post} arrived "
+          f"{time.time() - fwd.date.timestamp():.2f}s after the post")
     fut = thread_future(fwd.channel_post)
     if not fut.done():
         fut.set_result((GROUP_INPUT, m.id))
@@ -554,6 +558,7 @@ async def handle_post(msg, source):
 
         answer = build_answer(symbol, text)
         target = await first_target(rpc_task, fut)
+        via = "none (timeout)" if not target else ("group-update" if (fut.done() and not fut.cancelled()) else "request")
         thread_waiters.pop(msg.id, None)
         t3 = time.perf_counter()
         sent = None
@@ -584,7 +589,7 @@ async def handle_post(msg, source):
         print(f"[{INSTANCE}] [LAG] seen via {source.upper()} {lag:.2f}s after the post was made")
         print(f"[{INSTANCE}] RESULT: {how} | answer: {answer!r}")
         print(f"[{INSTANCE}] {symbol} | image {img_label} | download {t1-t0:.2f}s | OCR {t2-t1:.2f}s | "
-              f"wait-thread {t3-t2:.2f}s | send {t4-t3:.2f}s | total {t4-t0:.2f}s | "
+              f"wait-thread {t3-t2:.2f}s ({via}) | send {t4-t3:.2f}s | total {t4-t0:.2f}s | "
               f"flood-waits {FloodCount.n - flood0[0]} ({FloodCount.secs - flood0[1]}s) | account DC {client.session.dc_id}")
     except Exception as e:   # an error on one post never blocks the next posts
         print(f"[error] post {msg.id}: {type(e).__name__}: {e}")
@@ -887,14 +892,22 @@ async def print_account():
 
 
 async def main():
-    print(f"v15 (poller off by default + 2.2s lookups + no GetHistory warm-up + first_target timeout) | instance {INSTANCE}")
+    print(f"v16 (v15 + thread-path diagnostics + session check + numeric channel id) | instance {INSTANCE} | poll {POLL_ON}")
     global notify_q
     set_high_priority()
-    await client.start()
+    if SESSION:
+        await client.connect()
+        if not await client.is_user_authorized():
+            print(f"[{INSTANCE}] SESSION is invalid or expired - create a new one")
+            sys.exit(1)
+    else:
+        await client.start()
     notify_q = asyncio.Queue()
     spawn(notify_worker())
     await print_account()
     global CHANNEL_INPUT, CHANNEL_ID, GROUP_INPUT
+    if isinstance(CHANNEL, int):
+        await client.get_dialogs()   # fills the entity cache (needed for a numeric id)
     CHANNEL_INPUT = await client.get_input_entity(CHANNEL)
     entity = await client.get_entity(CHANNEL_INPUT)
     CHANNEL_ID = entity.id
